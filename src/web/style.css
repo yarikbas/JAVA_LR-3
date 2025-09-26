@@ -1,0 +1,228 @@
+/* -------------------------------
+   ГЛОБАЛЬНІ ЗМІННІ
+-------------------------------- */
+:root {
+    --bg:     #0b0b0b;   /* фон всього сайту */
+    --panel:  #141414;   /* фон панелей/блоків */
+    --line:   #2a2a2a;   /* лінії/бордери */
+    --text:   #eaeaea;   /* основний текст */
+    --muted:  #a0a0a0;   /* приглушений текст */
+
+    --t1:     #6aff6a;   /* колір команди 1 */
+    --t2:     #ffd866;   /* колір команди 2 */
+    --move:   #67e8f9;   /* підсвітка ходу */
+    --atk:    #ff8c8c;   /* підсвітка атаки */
+}
+
+/* -------------------------------
+   БАЗА
+-------------------------------- */
+html, body {
+    height: 100%;
+}
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.4 system-ui, Segoe UI, Roboto, sans-serif;
+}
+
+.wrap {
+    max-width: 1100px;
+    margin: 16px auto;
+    padding: 0 12px;
+}
+
+h1 {
+    margin: 6px 0 12px;
+    font-size: 20px;
+}
+
+/* -------------------------------
+   ПАНЕЛІ / HUD
+-------------------------------- */
+.hud {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px 12px;
+}
+
+/* -------------------------------
+   ІГРОВЕ ПОЛЕ
+-------------------------------- */
+.grid {
+    display: grid;
+    grid-template-columns: repeat(9, 48px);
+    gap: 4px;
+    justify-content: center;
+    margin: 14px 0;
+}
+
+.cell {
+    width: 48px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    border: 1px solid #222;
+    background: #121212;
+    position: relative;
+}
+
+.cell.x {
+    background: #3f3f3f;
+    color: #bbb;
+}
+
+/* -------------------------------
+   ІКОНИ ЮНІТІВ
+-------------------------------- */
+.cell img {
+    width: 42px;
+    height: 42px;
+    object-fit: contain;
+    image-rendering: pixelated;
+    transition: filter .12s ease;
+}
+
+/* Підсвітка команд */
+.t1 img {
+    filter: brightness(1.35) saturate(1.2)
+    drop-shadow(0 0 4px #65ff65)
+    drop-shadow(0 0 10px #2aff2a);
+}
+
+.t2 img {
+    filter: brightness(1.35) saturate(1.2)
+    drop-shadow(0 0 4px #ffd866)
+    drop-shadow(0 0 10px #ffcf4d);
+}
+
+/* При наведенні */
+.cell:hover img {
+    filter: brightness(1.6) saturate(1.3)
+    drop-shadow(0 0 6px #fff);
+}
+
+/* -------------------------------
+   СТАНИ КЛІТИНОК
+-------------------------------- */
+/* Виділений юніт */
+.sel {
+    outline: 2px solid #fff;
+    box-shadow: 0 0 12px #ffffff33 inset;
+}
+
+/* Підсвітка досяжності */
+.hl-move {
+    box-shadow: inset 0 0 0 2px var(--move);
+    background: linear-gradient(#0a1a22, #0b1e27);
+}
+
+.hl-attack {
+    box-shadow: inset 0 0 0 2px var(--atk);
+    background: linear-gradient(#241010, #2a0f0f);
+}
+
+/* -------------------------------
+   ТЕКСТ / ПІДПИСИ
+-------------------------------- */
+.legend {
+    color: var(--muted);
+    text-align: center;
+    margin-top: 4px;
+}
+
+/* -------------------------------
+   СТОРОНИ / КНОПКИ
+-------------------------------- */
+.side {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin: 10px 0;
+}
+
+.actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+button {
+    background: #1e1e1e;
+    color: #eaeaea;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+}
+
+button.accent {
+    background: #2a2a2a;
+    color: var(--t2);
+}
+
+button:disabled {
+    opacity: .45;
+    cursor: not-allowed;
+}
+
+select,
+option {
+    background: #101010;
+    color: #eaeaea;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px;
+}
+
+/* -------------------------------
+   ЛОГ ПОДІЙ
+-------------------------------- */
+.log {
+    height: 140px;
+    overflow: auto;
+    white-space: pre-wrap;
+    background: #101010;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 8px;
+}
+
+/* -------------------------------
+   ДРАФТ-ПАНЕЛЬ
+-------------------------------- */
+.draft {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    margin-top: 8px;
+}
+
+.draft .panel {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+/* -------------------------------
+   ШРИФТИ
+-------------------------------- */
+.mono {
+    font-family: ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+}

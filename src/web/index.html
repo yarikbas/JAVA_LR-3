@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="uk">
+<head>
+    <meta charset="utf-8">
+    <title>Droids Tactics</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link href="/static/styles.css" rel="stylesheet">
+</head>
+<body>
+<div class="wrap">
+    <h1>Droids Tactics</h1>
+
+    <div class="hud">
+        <div class="panel">
+            <div>Раунд: <span id="round">1</span></div>
+            <div>Хід гравця: <span id="current">1</span></div>
+            <div>Режим драфту: <span id="draftMode">false</span></div>
+        </div>
+
+        <div class="panel actions">
+            <button id="endTurnBtn">Закінчити хід</button>
+            <button id="refreshBtn">Оновити</button>
+        </div>
+    </div>
+
+    <div id="grid" class="grid" role="grid" aria-label="Поле бою"></div>
+    <div class="legend">Клік по своєму юніту — вибір. Клік по клітинці з ворогом — атака. Кнопки-стрілки під полем — рух.</div>
+
+    <div class="side">
+        <div class="panel">
+            <strong>Команда 1 (тиждень)</strong>
+            <div id="team1Info" class="mono"></div>
+        </div>
+        <div class="panel">
+            <strong>Команда 2</strong>
+            <div id="team2Info" class="mono"></div>
+        </div>
+    </div>
+
+    <div class="panel">
+        <div><strong>Рух вибраного юніта:</strong></div>
+        <div class="actions">
+            <button data-move="-1,-1">↖</button>
+            <button data-move="0,-1">↑</button>
+            <button data-move="1,-1">↗</button>
+            <button data-move="-1,0">←</button>
+            <button data-move="1,0">→</button>
+            <button data-move="-1,1">↙</button>
+            <button data-move="0,1">↓</button>
+            <button data-move="1,1">↘</button>
+        </div>
+    </div>
+
+    <div class="panel draft">
+        <div class="panel">
+            <label>Команда:
+                <select id="draftTeam">
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                </select>
+            </label>
+            <label>Тип:
+                <select id="draftType">
+                    <option>Worker</option>
+                    <option>Bulwark</option>
+                    <option>Marksman</option>
+                    <option>Runner</option>
+                    <option>Shocker</option>
+                    <option>Stabber</option>
+                    <option>Kamikaze</option>
+                </select>
+            </label>
+            <button id="draftAddBtn" class="accent">+ Додати</button>
+            <button id="draftDone1">Готово: T1</button>
+            <button id="draftDone2">Готово: T2</button>
+            <button id="draftReset">Скинути драфт</button>
+        </div>
+        <div class="panel">
+            <div><strong>Draft T1:</strong> <span id="draft1Cnt">0</span></div>
+            <div><strong>Draft T2:</strong> <span id="draft2Cnt">0</span></div>
+        </div>
+    </div>
+
+    <div class="panel log" id="log"></div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
