@@ -22,7 +22,7 @@ import java.util.Scanner;
  * базовий сценарій гри. Уся логіка бою всередині {@link BattleController} та
  * класів юнітів/карти.</p>
  *
- * @author  Ваше Ім'я
+ * @author  Basarab_Yaroskav
  * @version 1.0
  * @since   1.0
  */
