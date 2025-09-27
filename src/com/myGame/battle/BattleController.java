@@ -8,16 +8,28 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * Контролер бою з виправленнями:
- * - 1 AP -> до ms кроків (із урахуванням slow; під щитом Bulwark рух заборонено),
- * - Stun блокує дії юніта у його хід,
- * - Щит Bulwark відпрацьовує увесь ворожий хід (вимикається на старті власного),
- * - Динамічне меню дій, підказки R/LoS,
- * - BFS рух з оверлеєм та без "corner cutting",
- * - Worker: вибір суміжної клітинки для Build/Demolish з оверлеєм кандидатів.
+ * Контролер бою для консольної тактичної гри.
+ *
+ * <p><b>Ключові особливості:</b>
+ * <ul>
+ *   <li>1 AP → до {@code ms} кроків (враховано сповільнення; під щитом Bulwark рух заборонений)</li>
+ *   <li>{@code Stun} блокує дії юніта у його власний хід</li>
+ *   <li>Щит Bulwark діє увесь ворожий хід і скидається на початку свого ходу</li>
+ *   <li>Динамічне меню дій з підказками радіусу/лінії огляду</li>
+ *   <li>Пересування: BFS-доступність з відображенням оверлею та без «corner cutting»</li>
+ *   <li>Worker: зручний вибір суміжної клітинки для Build/Demolish з оверлеєм кандидатів</li>
+ * </ul>
+ *
+ * <p>Клас відповідає за:
+ *   <em>драфт юнітів</em>, <em>розстановку</em>, <em>хід команд</em>, <em>облік AP</em>,
+ *   <em>виклики здібностей</em>, <em>рух</em>, <em>рендер карти</em> та <em>керування ефектами статусів</em>
+ *   через {@link StatusManager}.</p>
  */
 public class BattleController {
 
+    /**
+     * Команда гравців/ботів.
+     */
     public enum Team { A, B }
 
     private final BattleField map;
@@ -27,13 +39,22 @@ public class BattleController {
     private int roundNumber = 1;
     private Team activeTeam = Team.A;
 
-    // Статуси (Shocker)
+    /** Менеджер статусів (stun/slow тощо) для взаємодії зі здібностями Shocker тощо. */
     private final StatusManager status = new StatusManager();
 
+    /**
+     * Створює контролер бою для конкретної карти.
+     *
+     * @param map екземпляр поля бою, на якому відбуватиметься матч
+     */
     public BattleController(BattleField map) { this.map = map; }
 
     /* ===================== ДРАФТ ===================== */
 
+    /**
+     * Каталог доступних юнітів (ключ — назва з ціною у меню, значення — фабрика створення).
+     * <p>Використовується у {@link #runDraft(Scanner, Team)} для зручного вибору.</p>
+     */
     public static final LinkedHashMap<String, Supplier<Droid>> CATALOG = new LinkedHashMap<>();
     static {
         CATALOG.put("Marksman (35)", MarksmanDroid::new);
@@ -44,14 +65,29 @@ public class BattleController {
         CATALOG.put("Stabber (15)",  StabberDroid::new);
         CATALOG.put("Worker (25)",   WorkerDroid::new);
     }
+
+    /** Максимальна кількість юнітів на команду у драфті. */
     public static final int MAX_UNITS_PER_TEAM = 4;
+    /** Максимальна сумарна «цінність» (вартість) юнітів на команду у драфті. */
     public static final int MAX_VALUE_PER_TEAM = 100;
 
+    /**
+     * Результат фази драфту для однієї команди.
+     */
     public static class DraftResult {
+        /** Обрані юніти у порядку вибору. */
         public final List<Droid> picked = new ArrayList<>();
+        /** Сумарна вартість піків. */
         public int totalCost = 0;
     }
 
+    /**
+     * Запускає драфт для однієї команди у консольному режимі.
+     *
+     * @param in   сканер введення користувача
+     * @param team команда, для якої виконується драфт
+     * @return зібраний склад і сумарна вартість
+     */
     public DraftResult runDraft(Scanner in, Team team) {
         DraftResult res = new DraftResult();
         while (res.picked.size() < MAX_UNITS_PER_TEAM) {
@@ -81,6 +117,12 @@ public class BattleController {
 
     /* ===================== РОЗСТАНОВКА ===================== */
 
+    /**
+     * Додає команді список юнітів (після драфту), але не розставляє їх на мапі.
+     *
+     * @param team   команда (A або B)
+     * @param roster список юнітів, які слід додати у матч
+     */
     public void addTeam(Team team, List<Droid> roster) {
         for (Droid d : roster) {
             units.add(d);
@@ -88,6 +130,10 @@ public class BattleController {
         }
     }
 
+    /**
+     * Автоматична розстановка юнітів: команда A притиснута зліва, команда B — справа.
+     * <p>Алгоритм заповнює крайні колонки і за потреби зміщується вглиб половини карти команди.</p>
+     */
     public void autoDeploy() {
         int leftX = 0, rightX = map.getWidth() - 1;
         int aRow = 0, bRow = 0;
@@ -121,11 +167,22 @@ public class BattleController {
 
     /* ===================== ІГРОВИЙ ЦИКЛ ===================== */
 
+    /**
+     * Перевіряє, чи закінчився бій (одна з команд повністю знищена).
+     *
+     * @return {@code true}, якщо залишилася лише одна активна команда або жодної
+     */
     public boolean isBattleOver() {
         boolean anyA = units.stream().anyMatch(d -> d.isAlive() && teamOf.get(d)==Team.A);
         boolean anyB = units.stream().anyMatch(d -> d.isAlive() && teamOf.get(d)==Team.B);
         return !(anyA && anyB);
     }
+
+    /**
+     * Визначає переможця після завершення матчу.
+     *
+     * @return {@link Team#A}, {@link Team#B} або {@code null} у разі нічиєї/обох порожніх
+     */
     public Team winner() {
         boolean anyA = units.stream().anyMatch(d -> d.isAlive() && teamOf.get(d)==Team.A);
         boolean anyB = units.stream().anyMatch(d -> d.isAlive() && teamOf.get(d)==Team.B);
@@ -133,11 +190,23 @@ public class BattleController {
         if (!anyA && anyB) return Team.B;
         return null;
     }
+
+    /**
+     * Розрахунок командних AP на поточний раунд (із верхнім обмеженням).
+     *
+     * @return кількість AP на хід команди
+     */
     private int apForThisTurn() {
         int ap = 2 + (roundNumber - 1);
         return Math.min(ap, 6); // запобіжний CAP
     }
 
+    /**
+     * Запускає повний матч: чергує ходи команд A/B до перемоги/нічиєї.
+     *
+     * @param in сканер користувацького введення
+     * @return команда-переможець або {@code null} у випадку нічиєї
+     */
     public Team runMatch(Scanner in) {
         while (!isBattleOver()) {
             activeTeam = Team.A;
@@ -152,6 +221,19 @@ public class BattleController {
         return winner();
     }
 
+    /**
+     * Відпрацьовує один повний хід конкретної команди:
+     * <ol>
+     *   <li>оновлює статуси, які мають спрацювати на початку ходу,</li>
+     *   <li>надає команді {@code AP} і дозволяє витрачати їх на дії юнітів,</li>
+     *   <li>тикає таймери статусів в кінці ходу,</li>
+     *   <li>прибирає мертвих юнітів з мапи.</li>
+     * </ol>
+     *
+     * @param in    сканер користувацького введення
+     * @param team  активна команда
+     * @return {@code true}, якщо після ходу матч завершено
+     */
     public boolean playTurn(Scanner in, Team team) {
         List<Droid> roster = livingOf(team);
         if (roster.isEmpty()) return true;
@@ -189,6 +271,12 @@ public class BattleController {
         return isBattleOver();
     }
 
+    /**
+     * Повертає список живих юнітів обраної команди.
+     *
+     * @param team команда для фільтрації
+     * @return список живих юнітів цієї команди
+     */
     private List<Droid> livingOf(Team team) {
         List<Droid> out = new ArrayList<>();
         for (Droid d : units) if (d.isAlive() && teamOf.get(d)==team) out.add(d);
@@ -197,11 +285,21 @@ public class BattleController {
 
     /* ===================== ДІЇ ЮНІТА ===================== */
 
+    /** Внутрішня структура для опису пунктів меню дій. */
     private static class ActionOption {
         final String label; final boolean enabled; final Supplier<Integer> handler;
         ActionOption(String label, boolean enabled, Supplier<Integer> handler) { this.label = label; this.enabled = enabled; this.handler = handler; }
     }
 
+    /**
+     * Меню дій для конкретного юніта (рух, атака, здібності), включно з валідацією доступності.
+     *
+     * @param in           сканер введення
+     * @param d            активний юніт
+     * @param team         команда юніта
+     * @param availableAp  залишок AP команди
+     * @return витрачені AP ({@code -1} — «Назад», {@code 0} — дія не відбулася)
+     */
     private int actionMenu(Scanner in, Droid d, Team team, int availableAp) {
         // Stun: блокуємо дії цього юніта у його хід
         if (status.isStunned(d)) {
@@ -271,7 +369,7 @@ public class BattleController {
                         () -> { Droid t = pickTarget(in, opposite(team), d); int s = (t==null)?0:sdr.stunBlast(t, map, 2, status, true); applyAfterDamageHooks(d, t); refresh(); return s; }));
             }
             if (d instanceof StabberDroid st) {
-                options.add(new ActionOption("Execute (<20% HP → kill, інакше 100 dmg) (AP: 2)",
+                options.add(new ActionOption("Execute (<50% HP → kill, інакше 100 dmg) (AP: 2)",
                         availableAp >= 2,
                         () -> { Droid t = pickTarget(in, opposite(team), d); int s = (t==null)?0:st.execute(t, map, 2, true); applyAfterDamageHooks(d, t); refresh(); return s; }));
             }
@@ -333,6 +431,7 @@ public class BattleController {
             {-1, 1},{0, 1},{1, 1}
     };
 
+    /** Проста структура координат. */
     private static final class Pos {
         final int x, y;
         Pos(int x, int y){ this.x=x; this.y=y; }
@@ -340,6 +439,14 @@ public class BattleController {
         @Override public int hashCode(){ return Objects.hash(x,y); }
     }
 
+    /**
+     * Діалог руху: показує BFS-доступні клітинки (оверлей), дозволяє вибрати ціль, виконує кроки.
+     *
+     * @param in       сканер введення
+     * @param d        юніт, що рухається
+     * @param maxSteps максимум кроків у межах 1 AP (вже враховано slow тощо)
+     * @return кількість фактично виконаних кроків (0 — якщо не рухався)
+     */
     private int moveMenu(Scanner in, Droid d, int maxSteps) {
         if (d instanceof BulwarkDroid b && b.isShieldActive()) {
             System.out.println("Під щитом рух заборонено."); pause(in); return 0;
@@ -385,7 +492,8 @@ public class BattleController {
             // Додаткова перевірка від "corner cutting": якщо діагональ — одна з ортогоналей має бути вільна
             if (dx != 0 && dy != 0) {
                 int ortho1x = prev.x + dx, ortho1y = prev.y;
-                int ortho2x = prev.x,     ortho2y = prev.y + dy;
+                int ortho2x = prev.x;
+                int ortho2y = prev.y + dy;
                 boolean pass = (!map.isObstacle(ortho1x, ortho1y) && map.inBounds(ortho1x, ortho1y))
                         || (!map.isObstacle(ortho2x, ortho2y) && map.inBounds(ortho2x, ortho2y));
                 if (!pass) break;
@@ -398,11 +506,19 @@ public class BattleController {
         return spentSteps;
     }
 
+    /** Результат BFS: дистанції та батьки вузлів для відновлення шляху. */
     private static final class BFSResult {
         final Map<Pos,Integer> dist = new HashMap<>();
         final Map<Pos,Pos> parents = new HashMap<>();
     }
 
+    /**
+     * Обчислює множину досяжних клітинок для юніта в межах {@code maxSteps}, враховуючи перешкоди/юнітів.
+     *
+     * @param mover     юніт, що рухається
+     * @param maxSteps  ліміт кроків
+     * @return структура з відстанями та батьками для кожної досяжної клітинки
+     */
     private BFSResult bfsReachable(Droid mover, int maxSteps) {
         BFSResult res = new BFSResult();
         Pos start = new Pos(mover.getX(), mover.getY());
@@ -442,6 +558,9 @@ public class BattleController {
         return res;
     }
 
+    /**
+     * Відновлює шлях від {@code start} до {@code goal} за таблицею батьків.
+     */
     private List<Pos> reconstructPath(Map<Pos,Pos> parents, Pos start, Pos goal) {
         ArrayList<Pos> path = new ArrayList<>();
         if (!parents.containsKey(goal)) return path;
@@ -454,6 +573,15 @@ public class BattleController {
 
     /* ===================== Worker: вибір суміжної клітинки ===================== */
 
+    /**
+     * Дає гравцю вибрати суміжну клітинку навколо юніта (з фільтром предиката),
+     * показуючи лише валідних кандидатів як оверлей.
+     *
+     * @param in         сканер введення
+     * @param d          юніт (центр)
+     * @param predicate  фільтр дозволених клітинок
+     * @return обрана позиція або {@code null}, якщо скасовано/нема варіантів
+     */
     private Pos pickAdjacentCell(Scanner in, Droid d, java.util.function.Predicate<Pos> predicate) {
         List<Pos> candidates = neighborsOf(d.getX(), d.getY());
         candidates.removeIf(p -> !predicate.test(p));
@@ -481,6 +609,7 @@ public class BattleController {
         return candidates.get(ch-1);
     }
 
+    /** Повертає список 8-сусідів (у межах карти). */
     private List<Pos> neighborsOf(int x, int y) {
         ArrayList<Pos> out = new ArrayList<>(8);
         for (int[] d : DIR8) {
@@ -492,6 +621,7 @@ public class BattleController {
 
     /* ===================== УТІЛІТИ / РЕНДЕР ===================== */
 
+    /** Після завдання шкоди: обробляє вибух Kamikaze (якщо вбили і ще не вибухав). */
     private void applyAfterDamageHooks(Droid attacker, Droid target) {
         if (target == null) return;
         if (!target.isAlive() && target instanceof KamikazeDroid k && !k.hasExploded()) {
@@ -500,9 +630,19 @@ public class BattleController {
         }
     }
 
+    /** Звільняє клітинки на мапі, де юніти померли. */
     private void cleanupDead() { for (Droid d : units) if (!d.isAlive()) map.release(d.getX(), d.getY()); }
+
+    /** Повертає протилежну команду. */
     private Team opposite(Team t) { return t==Team.A?Team.B:Team.A; }
 
+    /**
+     * Меню вибору живого юніта з команди (0 — завершити хід).
+     *
+     * @param in      сканер
+     * @param roster  список доступних юнітів команди
+     * @return обраний юніт або {@code null}, якщо скасовано
+     */
     private Droid pickUnit(Scanner in, List<Droid> roster) {
         if (roster.isEmpty()) { System.out.println("У команди немає живих юнітів."); return null; }
         System.out.println("\nОберіть юніта (0 — завершити хід):");
@@ -514,6 +654,14 @@ public class BattleController {
         return roster.get(ch - 1);
     }
 
+    /**
+     * Меню вибору цілі з протилежної (або своєї — для heal) команди.
+     *
+     * @param in        сканер
+     * @param targetTeam команда, серед якої обираємо ціль
+     * @param attacker  атакувальний юніт (для підказок R/LoS), може бути {@code null}
+     * @return обрана ціль або {@code null}, якщо скасовано
+     */
     private Droid pickTarget(Scanner in, Team targetTeam, Droid attacker) {
         List<Droid> targets = new ArrayList<>();
         for (Droid d : units) if (d.isAlive() && teamOf.get(d)==targetTeam) targets.add(d);
@@ -531,6 +679,7 @@ public class BattleController {
         return targets.get(ch - 1);
     }
 
+    /** Безпечний парсер цілих із дефолтом. */
     private int[] askCoord(Scanner in, String prompt) {
         System.out.print(prompt);
         String[] p = in.nextLine().trim().split("\\s+");
@@ -539,9 +688,13 @@ public class BattleController {
         catch (Exception e) { return null; }
     }
 
+    /** Безпечний парсер цілих із дефолтом. */
     private int parseIntSafe(String s, int def) { try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; } }
+
+    /** Пауза «натисніть Enter…». */
     private void pause(Scanner in){ System.out.print("(Enter)..."); in.nextLine(); }
 
+    /** Буквений символ класу юніта (для рендера). */
     private char classLetter(Droid d) {
         char c = '?';
         if (d instanceof MarksmanDroid) c = 'M';
@@ -555,8 +708,12 @@ public class BattleController {
         return c;
     }
 
+    /** Токен юніта з індексом команди (¹/²). */
     private String tokenFor(Droid d) { int num = (teamOf.get(d) == Team.A) ? 1 : 2; return "" + classLetter(d) + num; }
 
+    /**
+     * Короткий опис юніта: HP, позиція, радіус (з метрикою), MS (базовий → ефективний).
+     */
     private String shortUnit(Droid d) {
         if (d == null) return "(null)";
 
@@ -579,9 +736,17 @@ public class BattleController {
         );
     }
 
+    /** Публічний рендер без оверлею. */
     public void render() { renderInternal(null); }
+
+    /** Рендер із виділенням (напр., досяжних клітинок) символом "○". */
     private void renderWithOverlay(Collection<Pos> overlay) { renderInternal(overlay); }
 
+    /**
+     * Основний рендер карти, юнітів, легенди та заголовків.
+     *
+     * @param overlay набір клітинок, які слід підсвітити (може бути {@code null})
+     */
     private void renderInternal(Collection<Pos> overlay) {
         int width = map.getWidth(); int height = map.getHeight();
         String[][] grid = new String[height][width];
@@ -619,6 +784,7 @@ public class BattleController {
         System.out.println("─".repeat(50));
     }
 
+    /** Символ юніта з маркером команди. */
     private String getUnitSymbol(Droid droid) {
         Team team = teamOf.get(droid);
         char symbol = classLetter(droid);
@@ -626,6 +792,7 @@ public class BattleController {
         return symbol + teamIndicator;
     }
 
+    /** Очищає консоль у різних ОС. */
     private void clearConsole() {
         try {
             if (System.getProperty("os.name").contains("Windows")) {
@@ -634,11 +801,21 @@ public class BattleController {
         } catch (final Exception e) { for (int i = 0; i < 50; i++) System.out.println(); }
     }
 
+    /** Повторний рендер із службовою шапкою. */
     private void refresh() {
         clearConsole(); render();
         System.out.println("Ходить команда: " + activeTeam + "   |   Раунд: " + roundNumber);
     }
 
+    /* ===================== ГЕТЕРИ ===================== */
+
+    /**
+     * @return активна карта бою
+     */
     public BattleField getMap() { return map; }
+
+    /**
+     * @return номер поточного раунду (починається з 1)
+     */
     public int getRoundNumber() { return roundNumber; }
 }

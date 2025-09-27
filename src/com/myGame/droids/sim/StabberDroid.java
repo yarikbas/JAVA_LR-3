@@ -4,13 +4,13 @@ import com.myGame.droids.map.BattleField;
 
 /**
  * Stabber — умовний ассасін.
- * Активка: Execute (2 AP) — якщо ціль має <20% HP → добиває; інакше наносить 100 dmg. Меле-дія (range 1).
+ * Активка: Execute (2 AP) — якщо ціль має <50% HP → добиває; інакше наносить 100 dmg. Меле-дія (range 1).
  */
 public class StabberDroid extends Droid {
 
     public static final int EXECUTE_AP_COST = 2;
     public static final int EXECUTE_FLAT_DAMAGE = 100;
-    public static final int EXECUTE_THRESHOLD_PCT = 20;
+    public static final int EXECUTE_THRESHOLD_PCT = 50;
 
     public StabberDroid() {
         // name, cost, maxHp, dmg, ms, range, attackApCost
