@@ -52,15 +52,39 @@ public class BattleField {
         return cells[i] == CellType.OBSTACLE || occupied[i];
     }
 
+    /** Старий void-метод (залишив для сумісності). */
     public void setObstacle(int x, int y) {
         checkBounds(x, y);
         cells[idx(x, y)] = CellType.OBSTACLE;
     }
 
+    /** Старий void-метод (залишив для сумісності). */
     public void setEmpty(int x, int y) {
         checkBounds(x, y);
         cells[idx(x, y)] = CellType.EMPTY;
     }
+
+    /**
+     * ГОЛОВНИЙ МЕТОД для Worker: поставити/зняти перешкоду.
+     * Повертає true на успіх, false якщо:
+     *  - поза межами,
+     *  - намагаємось будувати поверх юніта.
+     */
+    public boolean setObstacle(int x, int y, boolean obstacle) {
+        if (!inBounds(x, y)) return false;
+        int i = idx(x, y);
+        if (obstacle) {
+            if (occupied[i]) return false; // не будуємо поверх юніта
+            cells[i] = CellType.OBSTACLE;
+        } else {
+            cells[i] = CellType.EMPTY;
+        }
+        return true;
+    }
+
+    /** Зручні аліаси — іноді корисно викликати саме їх. */
+    public boolean addObstacle(int x, int y)    { return setObstacle(x, y, true); }
+    public boolean removeObstacle(int x, int y) { return setObstacle(x, y, false); }
 
     /** Розкид із “ґардом” (як було). Може поставити < count, якщо все щільне. */
     public void scatterObstacles(int count, long seed) {
@@ -124,13 +148,29 @@ public class BattleField {
 
     /**
      * Перенести юніта з (x1,y1) у (x2,y2). Перевіряє, що старт зайнятий, фініш вільний.
-     * Повертає true, якщо переніс.
+     * Додає захист від "corner cutting" при діагональному кроці.
      */
     public boolean moveOccupant(int x1, int y1, int x2, int y2) {
         if (!inBounds(x1, y1) || !inBounds(x2, y2)) return false;
         int i1 = idx(x1, y1), i2 = idx(x2, y2);
         if (!occupied[i1]) return false;
         if (cells[i2] == CellType.OBSTACLE || occupied[i2]) return false;
+
+        int dx = x2 - x1, dy = y2 - y1;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) return false; // крок лише на сусідню клітинку
+
+        // no corner cutting: при діагоналі хоч одна з ортогоналей має бути без перешкоди
+        if (dx != 0 && dy != 0) {
+            int ox1x = x1 + dx, ox1y = y1;
+            int ox2x = x1,      ox2y = y1 + dy;
+            if (inBounds(ox1x, ox1y) && inBounds(ox2x, ox2y)) {
+                int io1 = idx(ox1x, ox1y);
+                int io2 = idx(ox2x, ox2y);
+                boolean pass = (cells[io1] != CellType.OBSTACLE) || (cells[io2] != CellType.OBSTACLE);
+                if (!pass) return false;
+            }
+        }
+
         occupied[i1] = false;
         occupied[i2] = true;
         return true;
@@ -159,7 +199,6 @@ public class BattleField {
                                   boolean supercover) {
         checkBounds(x1, y1); checkBounds(x2, y2);
 
-        // локальна лямбда для перевірки блоку клітинки
         java.util.function.IntPredicate isBlock = i -> {
             if (cells[i] == CellType.OBSTACLE) return true;
             if (respectOccupancy && occupied[i]) return true;
@@ -177,7 +216,6 @@ public class BattleField {
         int x = x1, y = y1;
 
         while (!(x == x2 && y == y2)) {
-            // пропускаємо старт і фініш, якщо вони не блокують за параметрами
             if (!((x == x1 && y == y1) || (x == x2 && y == y2))) {
                 if (isBlock.test(idx(x, y))) return false;
             }
@@ -189,7 +227,6 @@ public class BattleField {
             if (e2 <  dx) { err += dx; y += sy; }
 
             if (supercover) {
-                // Якщо рух відбувся і по x, і по y — перевіримо «кутові» сусіди.
                 if (px != x && py != y) {
                     int ix1 = idx(px, y);
                     int ix2 = idx(x,  py);

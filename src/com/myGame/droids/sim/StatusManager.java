@@ -2,6 +2,7 @@ package com.myGame.droids.sim;
 
 import java.util.*;
 
+/** Менеджер бойових статусів (stun/slow). Працює незалежно від UI/контролера. */
 public class StatusManager implements ShockerDroid.StatusApplier {
 
     static final class State {
@@ -12,15 +13,12 @@ public class StatusManager implements ShockerDroid.StatusApplier {
 
     private final Map<Droid, State> map = new HashMap<>();
 
-    private State getOrCreate(Droid d) {
-        return map.computeIfAbsent(d, k -> new State());
-    }
+    private State getOrCreate(Droid d) { return map.computeIfAbsent(d, k -> new State()); }
 
     @Override
     public void applySlow(Droid target, int percent, int turns) {
         if (target == null || percent <= 0 || turns <= 0) return;
         State s = getOrCreate(target);
-        // стекінг: беремо максимальний % і оновлюємо тривалість, якщо більша
         s.slowPct   = Math.max(s.slowPct, percent);
         s.slowTurns = Math.max(s.slowTurns, turns);
     }
@@ -32,13 +30,15 @@ public class StatusManager implements ShockerDroid.StatusApplier {
         s.stunTurns = Math.max(s.stunTurns, turns);
     }
 
+    /** Чи оглушений юніт. */
     public boolean isStunned(Droid d) {
         State s = map.get(d);
         return s != null && s.stunTurns > 0;
     }
 
+    /** Ефективна швидкість із урахуванням slow (stun дає 0). */
     public int effectiveMs(Droid d) {
-        if (isStunned(d)) return 0; // стан оглушення повністю блокує дії
+        if (isStunned(d)) return 0;
         int ms = d.getMs();
         State s = map.get(d);
         if (s != null && s.slowTurns > 0 && s.slowPct > 0) {
@@ -47,7 +47,10 @@ public class StatusManager implements ShockerDroid.StatusApplier {
         return Math.max(0, ms);
     }
 
-    /** Тікати наприкінці ХОДУ тієї команди, чий це був хід. */
+    /**
+     * Зменшити тривалість статусів наприкінці ХОДУ КОМАНДИ-ЦІЛІ.
+     * Тобто "1 хід" = повний власний хід юніта.
+     */
     public void tickEndOfTeamTurn(Collection<Droid> teamUnits) {
         for (Droid d : teamUnits) {
             State s = map.get(d);

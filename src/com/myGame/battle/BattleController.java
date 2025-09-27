@@ -8,19 +8,16 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * BattleController — перероблена версія з:
- * 1) ДИНАМІЧНИМ МЕНЮ ДІЙ (без зламаної нумерації). Кожна опція знає свій обробник і вартість AP.
- * 2) КОНСОЛЬНИМ PATHFINDING (BFS, 8 напрямів): вибір цільової клітинки з підсвіткою досяжних клітинок
- *    і побудовою маршруту за k кроків (1 AP → до ms кроків).
- * 3) КРАЩИМ ВИВОДОМ: більш чіткі панелі статусу, позначки LoS/Range у виборі цілей.
- * 4) АКУРАТНИМИ ХУКАМИ після шкоди/смерті та очищенням окупації.
- *
- * Вставляється як drop-in заміна попереднього контролера.
+ * Контролер бою з виправленнями:
+ * - 1 AP -> до ms кроків (із урахуванням slow; під щитом Bulwark рух заборонено),
+ * - Stun блокує дії юніта у його хід,
+ * - Щит Bulwark відпрацьовує увесь ворожий хід (вимикається на старті власного),
+ * - Динамічне меню дій, підказки R/LoS,
+ * - BFS рух з оверлеєм та без "corner cutting",
+ * - Worker: вибір суміжної клітинки для Build/Demolish з оверлеєм кандидатів.
  */
 public class BattleController {
 
-    /* ===================== БАЗА ===================== */
-    private final StatusManager status = new StatusManager();
     public enum Team { A, B }
 
     private final BattleField map;
@@ -30,6 +27,8 @@ public class BattleController {
     private int roundNumber = 1;
     private Team activeTeam = Team.A;
 
+    // Статуси (Shocker)
+    private final StatusManager status = new StatusManager();
 
     public BattleController(BattleField map) { this.map = map; }
 
@@ -134,7 +133,10 @@ public class BattleController {
         if (!anyA && anyB) return Team.B;
         return null;
     }
-    private int apForThisTurn() { return 2 + (roundNumber - 1); }
+    private int apForThisTurn() {
+        int ap = 2 + (roundNumber - 1);
+        return Math.min(ap, 6); // запобіжний CAP
+    }
 
     public Team runMatch(Scanner in) {
         while (!isBattleOver()) {
@@ -154,11 +156,11 @@ public class BattleController {
         List<Droid> roster = livingOf(team);
         if (roster.isEmpty()) return true;
 
-        // старт ходу — тики станів, що мають тривати через ворожий хід
+        // початок власного ходу — обробка ефектів, що повинні закінчитись ПЕРЕД діями юніта
         for (Droid d : roster) {
-            if (d instanceof BulwarkDroid b) b.onEndOfTurn();
+            if (d instanceof BulwarkDroid b) b.onStartOfTurn(); // щит вимикається тут (тривав під час ворожого ходу)
             if (d instanceof RunnerDroid r)  r.onEndOfTurn();
-            if (d instanceof ShockerDroid s) s.onEndOfTurn();
+            if (d instanceof ShockerDroid s) s.onEndOfTurn();   // зменшуємо CD здібностей
             if (d instanceof WorkerDroid  w) w.onEndOfTurn();
             if (d instanceof MarksmanDroid m) m.onEndOfTurn();
         }
@@ -172,13 +174,15 @@ public class BattleController {
             if (actor == null) break;
 
             int spent = actionMenu(in, actor, team, teamAp);
-            if (spent < 0) continue; // повернення до вибору юніта
+            if (spent < 0) continue;
 
             teamAp -= spent;
             System.out.println("Витрачено AP: " + spent + ". Залишилось: " + teamAp);
-
             if (isBattleOver()) break;
         }
+
+        // кінець ходу команди — тикаємо статуси ЖЕРТВ (щоб "1 хід" = власний повний хід)
+        status.tickEndOfTeamTurn(roster);
 
         cleanupDead();
         refresh();
@@ -194,103 +198,138 @@ public class BattleController {
     /* ===================== ДІЇ ЮНІТА ===================== */
 
     private static class ActionOption {
-        final String label;
-        final boolean enabled;
-        final Supplier<Integer> handler; // повертає витрачені AP
-        ActionOption(String label, boolean enabled, Supplier<Integer> handler) {
-            this.label = label; this.enabled = enabled; this.handler = handler;
-        }
+        final String label; final boolean enabled; final Supplier<Integer> handler;
+        ActionOption(String label, boolean enabled, Supplier<Integer> handler) { this.label = label; this.enabled = enabled; this.handler = handler; }
     }
 
     private int actionMenu(Scanner in, Droid d, Team team, int availableAp) {
+        // Stun: блокуємо дії цього юніта у його хід
+        if (status.isStunned(d)) {
+            refresh();
+            System.out.println("Юніт оглушений (Stun) і пропускає свої дії у цей хід.");
+            System.out.print("(Enter)..."); in.nextLine();
+            return 0;
+        }
+
         while (true) {
             refresh();
-            System.out.println("\nЮніт: " + shortUnit(d) + " | Доступно AP: " + availableAp);
+            System.out.println("\nЮніт: " + shortUnit(d) + status.badges(d) + " | Доступно AP: " + availableAp);
             System.out.println("Дії:");
 
             List<ActionOption> options = new ArrayList<>();
 
-            // 1) Рух
-            options.add(new ActionOption("РУХ (1 AP → до " + d.getMs() + " кроків)", availableAp >= 1 && d.getMs() > 0,
-                    () -> { int moved = moveMenu(in, d, d.getMs()); return moved > 0 ? 1 : 0; }));
+            // Рух: 1 AP -> до effMs кроків (slow враховано; під щитом Bulwark не можна)
+            int effMs = (d instanceof BulwarkDroid b && b.isShieldActive()) ? 0 : status.effectiveMs(d);
+            options.add(new ActionOption("РУХ (1 AP → до " + effMs + " кроків)",
+                    availableAp >= 1 && effMs > 0,
+                    () -> {
+                        if (d instanceof BulwarkDroid b && b.isShieldActive()) {
+                            System.out.println("Під щитом рух заборонено."); pause(in); return 0;
+                        }
+                        int moved = moveMenu(in, d, effMs);
+                        return moved > 0 ? 1 : 0;
+                    }));
 
-            // 2) Базова атака
+            // Базова атака
             options.add(new ActionOption("БАЗОВА АТАКА (AP: " + d.getAttackApCost() + ")",
                     d.getAttackApCost() <= availableAp,
                     () -> {
                         Droid target = pickTarget(in, opposite(team), d);
                         if (target == null) return 0;
-                        if (!d.isInRange(target)) {
-                            System.out.println("Ціль поза радіусом атаки. Натисніть Enter..."); in.nextLine(); return 0;
-                        }
-                        if (!d.canSeeTarget(map, target)) {
-                            System.out.println("Немає лінії огляду (LoS). Натисніть Enter..."); in.nextLine(); return 0;
-                        }
+                        if (!d.isInRange(target)) { System.out.println("Ціль поза радіусом."); pause(in); return 0; }
+                        if (!d.canSeeTarget(map, target)) { System.out.println("Немає лінії огляду."); pause(in); return 0; }
                         int spent = d.attack(target, map, availableAp);
                         applyAfterDamageHooks(d, target);
                         refresh();
                         return spent;
                     }));
 
-            // Унікальні здібності (порядок і нумерація тепер автоматичні)
-            if (d instanceof MarksmanDroid m) {
-                options.add(new ActionOption("Aim (+50% до пострілу) (AP: 1)", availableAp >= 1,
-                        () -> { int s = m.startAim(1); refresh(); return s; }));
-            }
+            // Спеціальні здібності
             if (d instanceof BulwarkDroid b) {
-                options.add(new ActionOption("Shielded Stance (AP: 1)", availableAp >= 1,
+                boolean canShield = availableAp >= 1 && !b.isShieldActive() && b.getShieldCooldown() == 0;
+                options.add(new ActionOption("Shielded Stance (AP: 1" + (b.getShieldCooldown()>0 ? "; CD="+b.getShieldCooldown() : "") + ")",
+                        canShield,
                         () -> { int s = b.startShieldedStance(1); refresh(); return s; }));
             }
-            if (d instanceof RunnerDroid r) {
-                options.add(new ActionOption("Evade (30% ухил) (AP: 1)", availableAp >= 1,
-                        () -> { int s = r.startEvade(1); refresh(); return s; }));
+            if (d instanceof MarksmanDroid m) {
+                options.add(new ActionOption(
+                        "Aim (+50% до наступного пострілу) (AP: 1)",
+                        availableAp >= 1,
+                        () -> {
+                            int s = m.startAim(1);
+                            refresh();
+                            return s;
+                        }
+                ));
             }
             if (d instanceof ShockerDroid sdr) {
-                options.add(new ActionOption("Shock (15 dmg + Slow) (AP: 1)", availableAp >= 1,
-                        () -> { Droid t = pickTarget(in, opposite(team), d); int s = (t==null)?0:sdr.shock(t, map, 1, null, true); applyAfterDamageHooks(d, t); refresh(); return s; }));
-                options.add(new ActionOption("StunBlast (30 dmg + Stun) (AP: 2; CD="+ sdr.getStunCooldown() + ")", availableAp >= 2,
-                        () -> { Droid t = pickTarget(in, opposite(team), d); int s = (t==null)?0:sdr.stunBlast(t, map, 2, null, true); applyAfterDamageHooks(d, t); refresh(); return s; }));
+                options.add(new ActionOption("Shock (15 dmg + Slow) (AP: 1)",
+                        availableAp >= 1,
+                        () -> { Droid t = pickTarget(in, opposite(team), d); int s = (t==null)?0:sdr.shock(t, map, 1, status, true); applyAfterDamageHooks(d, t); refresh(); return s; }));
+                options.add(new ActionOption("StunBlast (30 dmg + Stun) (AP: 2; CD=" + sdr.getStunCooldown() + ")",
+                        availableAp >= 2,
+                        () -> { Droid t = pickTarget(in, opposite(team), d); int s = (t==null)?0:sdr.stunBlast(t, map, 2, status, true); applyAfterDamageHooks(d, t); refresh(); return s; }));
             }
             if (d instanceof StabberDroid st) {
-                options.add(new ActionOption("Execute (<20% HP → kill, інакше 100 dmg) (AP: 2)", availableAp >= 2,
+                options.add(new ActionOption("Execute (<20% HP → kill, інакше 100 dmg) (AP: 2)",
+                        availableAp >= 2,
                         () -> { Droid t = pickTarget(in, opposite(team), d); int s = (t==null)?0:st.execute(t, map, 2, true); applyAfterDamageHooks(d, t); refresh(); return s; }));
             }
             if (d instanceof KamikazeDroid k) {
-                options.add(new ActionOption("Self-Destruct (80 у радіусі 1) (AP: 2)", availableAp >= 2,
+                options.add(new ActionOption("Self-Destruct (80 у радіусі 1) (AP: 2)",
+                        availableAp >= 2,
                         () -> { Predicate<Droid> enemyOnly = x -> teamOf.get(x) != team; int s = k.selfDestruct(units, map, true, enemyOnly, 2); cleanupDead(); refresh(); return s; }));
             }
             if (d instanceof WorkerDroid w) {
-                options.add(new ActionOption("Repair союзника (+20 HP, радіус 2) (AP: 1)", availableAp >= 1,
-                        () -> { Droid ally = pickTarget(in, team, d); int s = (ally==null)?0:w.repair(ally, map, 1, false); refresh(); return s; }));
-                options.add(new ActionOption("Build Barricade (сусідня клітинка) (AP: 1; CD="+ w.getBuildCooldown() + ")", availableAp >= 1,
-                        () -> { int[] xy = askCoord(in, "Куди поставити барикаду (x y): "); int s = (xy==null)?0:w.buildBarricade(map, xy[0], xy[1], 1); refresh(); return s; }));
-                options.add(new ActionOption("Demolish перешкоду (сусідня клітинка) (AP: 1)", availableAp >= 1,
-                        () -> { int[] xy = askCoord(in, "Яку перешкоду знести (x y): "); int s = (xy==null)?0:w.demolish(map, xy[0], xy[1], 1); refresh(); return s; }));
+                options.add(new ActionOption("Repair союзника (+20 HP, радіус 2) (AP: 1)",
+                        availableAp >= 1,
+                        () -> { Droid ally = pickTarget(in, team, d); int s = (ally == null)?0:w.repair(ally, map, 1, false); refresh(); return s; }));
+
+                // **НОВЕ**: зручний вибір суміжної клітинки для будівництва
+                options.add(new ActionOption("Build Barricade (суміжна клітинка) (AP: 1; CD="+ w.getBuildCooldown() +")",
+                        availableAp >= 1 && w.getBuildCooldown() == 0,
+                        () -> {
+                            Pos pos = pickAdjacentCell(in, d, p ->
+                                    map.inBounds(p.x, p.y) && !map.isObstacle(p.x, p.y) && !map.isOccupied(p.x, p.y));
+                            int s = (pos == null)?0:w.buildBarricade(map, pos.x, pos.y, 1);
+                            refresh();
+                            return s;
+                        }));
+
+                // **НОВЕ**: зручний вибір суміжної перешкоди для демонтажу
+                options.add(new ActionOption("Demolish перешкоду (суміжна клітинка) (AP: 1)",
+                        availableAp >= 1,
+                        () -> {
+                            Pos pos = pickAdjacentCell(in, d, p ->
+                                    map.inBounds(p.x, p.y) && map.isObstacle(p.x, p.y));
+                            int s = (pos == null)?0:w.demolish(map, pos.x, pos.y, 1);
+                            refresh();
+                            return s;
+                        }));
             }
 
             options.add(new ActionOption("Назад", true, () -> -1));
 
-            // друк меню з реальними індексами
             for (int i = 0; i < options.size(); i++) {
                 ActionOption ao = options.get(i);
-                System.out.println("  " + (i+1) + ") " + (ao.enabled? ao.label : ao.label + " (❌)") );
+                System.out.println("  " + (i+1) + ") " + (ao.enabled? ao.label : ao.label + " (❌)"));
             }
             System.out.print("Вибір дії: ");
             int choice = parseIntSafe(in.nextLine(), -1);
             if (choice < 1 || choice > options.size()) { System.out.println("Нема такої дії."); continue; }
             ActionOption chosen = options.get(choice-1);
-            if (!chosen.enabled) { System.out.println("Недостатньо AP / неможливо зараз."); continue; }
+            if (!chosen.enabled) { System.out.println("Недоступно зараз."); continue; }
             int spent = chosen.handler.get();
-            if (spent == -1) return -1; // назад до вибору юніта
+            if (spent == -1) return -1;
             return Math.max(0, spent);
         }
     }
 
-    /* ===================== РУХ З ВИБОРОМ КЛІТИНКИ (BFS) ===================== */
+    /* ===================== РУХ (BFS з оверлеєм) ===================== */
 
     private static final int[][] DIR8 = {
             {-1,-1},{0,-1},{1,-1},
-            {-1, 0}        ,{1, 0},
+            {-1, 0}       ,{1, 0},
             {-1, 1},{0, 1},{1, 1}
     };
 
@@ -302,33 +341,21 @@ public class BattleController {
     }
 
     private int moveMenu(Scanner in, Droid d, int maxSteps) {
-        // Заборона руху під щитом для Bulwark
         if (d instanceof BulwarkDroid b && b.isShieldActive()) {
-            System.out.println("Під щитом рух заборонено.");
-            pause(in);
-            return 0;
+            System.out.println("Під щитом рух заборонено."); pause(in); return 0;
         }
-        // обчислити досяжні клітинки за ≤ maxSteps з урахуванням перешкод і юнітів
         BFSResult bfs = bfsReachable(d, maxSteps);
-        if (bfs.dist.isEmpty()) {
-            System.out.println("Нема жодної досяжної клітинки.");
-            pause(in);
-            return 0;
-        }
+        if (bfs.dist.isEmpty()) { System.out.println("Немає досяжних клітинок."); pause(in); return 0; }
 
-        // показати карту з оверлеєм досяжних клітинок
         renderWithOverlay(bfs.dist.keySet());
-        System.out.println("\nОберіть цільову клітинку для руху (введіть індекс або 'x y'; 0 — скасувати):");
+        System.out.println("\nОберіть цільову клітинку для руху (індекс або 'x y'; 0 — скасувати):");
 
-        // згенерувати список для нумерації (стабільне сортування за відстанню, потім координатами)
         List<Pos> list = new ArrayList<>(bfs.dist.keySet());
         list.sort(Comparator.<Pos>comparingInt(p -> bfs.dist.get(p)).thenComparingInt(p -> p.y).thenComparingInt(p -> p.x));
-
         for (int i = 0; i < list.size(); i++) {
-            Pos p = list.get(i);
-            int dsteps = bfs.dist.get(p);
+            Pos p = list.get(i); int dsteps = bfs.dist.get(p);
             System.out.printf("  %d) (%d,%d) — %d крок(и)\n", i+1, p.x, p.y, dsteps);
-            if (i >= 60) { System.out.println("  ... скорочено вивід (усього " + list.size() + ")"); break; }
+            if (i >= 60) { System.out.println("  ... (усього " + list.size() + ")"); break; }
         }
         System.out.print("> ");
         String line = in.nextLine().trim();
@@ -341,44 +368,34 @@ public class BattleController {
         } else {
             String[] p = line.split("\\s+");
             if (p.length == 2) {
-                try {
-                    int tx = Integer.parseInt(p[0]);
-                    int ty = Integer.parseInt(p[1]);
-                    Pos maybe = new Pos(tx,ty);
-                    if (bfs.dist.containsKey(maybe)) target = maybe;
-                } catch (Exception ignored) {}
+                try { int tx = Integer.parseInt(p[0]); int ty = Integer.parseInt(p[1]); Pos maybe = new Pos(tx,ty); if (bfs.dist.containsKey(maybe)) target = maybe; } catch (Exception ignored) {}
             }
         }
-
-        if (target == null) {
-            System.out.println("Некоректний вибір точки або вона недосяжна.");
-            pause(in);
-            return 0;
-        }
+        if (target == null) { System.out.println("Недосяжно/помилка вводу."); pause(in); return 0; }
 
         List<Pos> path = reconstructPath(bfs.parents, new Pos(d.getX(), d.getY()), target);
         if (path.isEmpty()) return 0;
 
-        int spent = 0;
-        for (int i = 1; i < path.size(); i++) { // з 1, бо 0 — поточна позиція
+        int spentSteps = 0;
+        for (int i = 1; i < path.size(); i++) {
             Pos prev = path.get(i-1), next = path.get(i);
-            int dx = next.x - prev.x, dy = next.y - prev.y;
-            if (!map.moveOccupant(prev.x, prev.y, next.x, next.y)) {
-                System.out.println("Крок заблоковано (динамічна перешкода). Рух припинено.");
-                pause(in);
-                break;
+            int dx = Integer.compare(next.x, prev.x);
+            int dy = Integer.compare(next.y, prev.y);
+
+            // Додаткова перевірка від "corner cutting": якщо діагональ — одна з ортогоналей має бути вільна
+            if (dx != 0 && dy != 0) {
+                int ortho1x = prev.x + dx, ortho1y = prev.y;
+                int ortho2x = prev.x,     ortho2y = prev.y + dy;
+                boolean pass = (!map.isObstacle(ortho1x, ortho1y) && map.inBounds(ortho1x, ortho1y))
+                        || (!map.isObstacle(ortho2x, ortho2y) && map.inBounds(ortho2x, ortho2y));
+                if (!pass) break;
             }
-            boolean ok = d.step(map, dx, dy);
-            if (!ok) {
-                map.moveOccupant(next.x, next.y, prev.x, prev.y); // відкотити
-                System.out.println("Крок не вдався. Рух припинено.");
-                pause(in);
-                break;
-            }
-            spent++;
-            refresh();
+
+            if (!map.moveOccupant(prev.x, prev.y, next.x, next.y)) { System.out.println("Крок заблоковано."); pause(in); break; }
+            if (!d.step(map, dx, dy)) { map.moveOccupant(next.x, next.y, prev.x, prev.y); System.out.println("Крок не вдався."); pause(in); break; }
+            spentSteps++; refresh();
         }
-        return spent;
+        return spentSteps;
     }
 
     private static final class BFSResult {
@@ -390,7 +407,6 @@ public class BattleController {
         BFSResult res = new BFSResult();
         Pos start = new Pos(mover.getX(), mover.getY());
 
-        // зайняті клітинки юнітами (крім самого mover)
         Set<Pos> occupied = new HashSet<>();
         for (Droid u : units) if (u.isAlive() && u != mover) occupied.add(new Pos(u.getX(), u.getY()));
 
@@ -406,13 +422,22 @@ public class BattleController {
                 if (!map.inBounds(nx, ny)) continue;
                 if (map.isObstacle(nx, ny)) continue;
                 if (occupied.contains(np)) continue;
+
+                // no corner cutting
+                if (dir[0] != 0 && dir[1] != 0) {
+                    int ortho1x = cur.x + dir[0], ortho1y = cur.y;
+                    int ortho2x = cur.x,          ortho2y = cur.y + dir[1];
+                    boolean pass = (!map.isObstacle(ortho1x, ortho1y) && map.inBounds(ortho1x, ortho1y))
+                            || (!map.isObstacle(ortho2x, ortho2y) && map.inBounds(ortho2x, ortho2y));
+                    if (!pass) continue;
+                }
+
                 if (res.dist.containsKey(np)) continue;
                 res.dist.put(np, cd+1);
                 res.parents.put(np, cur);
                 q.add(np);
             }
         }
-        // стартову позицію видалимо з доступних (бо стоїмо там же)
         res.dist.remove(start);
         return res;
     }
@@ -427,7 +452,45 @@ public class BattleController {
         return path;
     }
 
-    /* ===================== УТІЛІТИ ===================== */
+    /* ===================== Worker: вибір суміжної клітинки ===================== */
+
+    private Pos pickAdjacentCell(Scanner in, Droid d, java.util.function.Predicate<Pos> predicate) {
+        List<Pos> candidates = neighborsOf(d.getX(), d.getY());
+        candidates.removeIf(p -> !predicate.test(p));
+        if (candidates.isEmpty()) {
+            System.out.println("Немає валідних суміжних клітинок для цієї дії.");
+            pause(in);
+            return null;
+        }
+
+        // показуємо лише кандидати
+        renderWithOverlay(candidates);
+        System.out.println("\nОберіть суміжну клітинку (індекс; 0 — скасувати):");
+        for (int i = 0; i < candidates.size(); i++) {
+            Pos p = candidates.get(i);
+            System.out.printf("  %d) (%d,%d)\n", i+1, p.x, p.y);
+        }
+        System.out.print("> ");
+        int ch = parseIntSafe(in.nextLine(), -1);
+        if (ch == 0) return null;
+        if (ch < 1 || ch > candidates.size()) {
+            System.out.println("Хибний вибір.");
+            pause(in);
+            return null;
+        }
+        return candidates.get(ch-1);
+    }
+
+    private List<Pos> neighborsOf(int x, int y) {
+        ArrayList<Pos> out = new ArrayList<>(8);
+        for (int[] d : DIR8) {
+            int nx = x + d[0], ny = y + d[1];
+            if (map.inBounds(nx, ny)) out.add(new Pos(nx, ny));
+        }
+        return out;
+    }
+
+    /* ===================== УТІЛІТИ / РЕНДЕР ===================== */
 
     private void applyAfterDamageHooks(Droid attacker, Droid target) {
         if (target == null) return;
@@ -437,16 +500,13 @@ public class BattleController {
         }
     }
 
-    private void cleanupDead() {
-        for (Droid d : units) if (!d.isAlive()) map.release(d.getX(), d.getY());
-    }
-
+    private void cleanupDead() { for (Droid d : units) if (!d.isAlive()) map.release(d.getX(), d.getY()); }
     private Team opposite(Team t) { return t==Team.A?Team.B:Team.A; }
 
     private Droid pickUnit(Scanner in, List<Droid> roster) {
         if (roster.isEmpty()) { System.out.println("У команди немає живих юнітів."); return null; }
         System.out.println("\nОберіть юніта (0 — завершити хід):");
-        for (int i = 0; i < roster.size(); i++) System.out.println("  " + (i+1) + ") " + shortUnit(roster.get(i)));
+        for (int i = 0; i < roster.size(); i++) System.out.println("  " + (i+1) + ") " + shortUnit(roster.get(i)) + status.badges(roster.get(i)));
         System.out.print("Ваш вибір: ");
         int ch = parseIntSafe(in.nextLine(), -1);
         if (ch == 0) return null;
@@ -463,7 +523,7 @@ public class BattleController {
             Droid t = targets.get(i);
             String inRange = (attacker!=null && attacker.isInRange(t)) ? "R✔" : "R✖";
             String los = (attacker!=null && attacker.canSeeTarget(map, t)) ? "LoS✔" : "LoS✖";
-            System.out.println("  " + (i+1) + ") " + shortUnit(t) + "  ["+inRange+", "+los+"]");
+            System.out.println("  " + (i+1) + ") " + shortUnit(t) + status.badges(t) + "  ["+inRange+", "+los+"]");
         }
         System.out.print("Вибір: ");
         int ch = parseIntSafe(in.nextLine(), -1);
@@ -479,16 +539,8 @@ public class BattleController {
         catch (Exception e) { return null; }
     }
 
-    private int parseIntSafe(String s, int def) {
-        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; }
-    }
-
-    private void pause(Scanner in){
-        System.out.print("(Enter)...");
-        in.nextLine();
-    }
-
-    /* ===================== РЕНДЕР ===================== */
+    private int parseIntSafe(String s, int def) { try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; } }
+    private void pause(Scanner in){ System.out.print("(Enter)..."); in.nextLine(); }
 
     private char classLetter(Droid d) {
         char c = '?';
@@ -503,61 +555,49 @@ public class BattleController {
         return c;
     }
 
-    private String tokenFor(Droid d) {
-        int num = (teamOf.get(d) == Team.A) ? 1 : 2;
-        return "" + classLetter(d) + num;
-    }
+    private String tokenFor(Droid d) { int num = (teamOf.get(d) == Team.A) ? 1 : 2; return "" + classLetter(d) + num; }
 
     private String shortUnit(Droid d) {
         if (d == null) return "(null)";
-        return String.format("%s[%s] HP=%d/%d pos=(%d,%d)",
-                tokenFor(d), d.getId(), d.getHp(), d.getMaxHp(), d.getX(), d.getY());
+
+        char metric =
+                (d.getDistanceMetric() == Droid.DistanceMetric.CHEBYSHEV) ? 'C' :
+                        (d.getDistanceMetric() == Droid.DistanceMetric.MANHATTAN) ? 'M' : 'E';
+
+        int baseMs = d.getMs();
+        int effMs = (d instanceof BulwarkDroid b && b.isShieldActive())
+                ? 0
+                : status.effectiveMs(d);
+
+        return String.format(
+                "%s[%s] HP=%d/%d pos=(%d,%d) rng=%d%s ms=%d(→%d)",
+                tokenFor(d), d.getId(),
+                d.getHp(), d.getMaxHp(),
+                d.getX(), d.getY(),
+                d.getRange(), String.valueOf(metric),
+                baseMs, effMs
+        );
     }
 
     public void render() { renderInternal(null); }
     private void renderWithOverlay(Collection<Pos> overlay) { renderInternal(overlay); }
 
     private void renderInternal(Collection<Pos> overlay) {
-        int width = map.getWidth();
-        int height = map.getHeight();
-
+        int width = map.getWidth(); int height = map.getHeight();
         String[][] grid = new String[height][width];
-        for (int y = 0; y < height; y++)
-            for (int x = 0; x < width; x++) grid[y][x] = "·";
-
-        for (int y = 0; y < map.getHeight(); y++)
-            for (int x = 0; x < map.getWidth(); x++)
-                if (map.isObstacle(x, y)) grid[y][x] = "█";
-
-        for (Droid droid : units) {
-            if (!droid.isAlive()) continue;
-            int x = droid.getX(), y = droid.getY();
-            if (x>=0 && x<map.getWidth() && y>=0 && y<map.getHeight()) grid[y][x] = getUnitSymbol(droid);
-        }
-
-        if (overlay != null) {
-            for (Pos p : overlay) {
-                if (p.x>=0 && p.x<map.getWidth() && p.y>=0 && p.y<map.getHeight()) {
-                    if (grid[p.y][p.x].equals("·")) grid[p.y][p.x] = "○"; // доступна клітинка
-                }
-            }
-        }
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) grid[y][x] = "·";
+        for (int y = 0; y < map.getHeight(); y++) for (int x = 0; x < map.getWidth(); x++) if (map.isObstacle(x, y)) grid[y][x] = "█";
+        for (Droid droid : units) { if (!droid.isAlive()) continue; int x = droid.getX(), y = droid.getY(); if (x>=0 && x<map.getWidth() && y>=0 && y<map.getHeight()) grid[y][x] = getUnitSymbol(droid); }
+        if (overlay != null) for (Pos p : overlay) if (p.x>=0 && p.x<map.getWidth() && p.y>=0 && p.y<map.getHeight()) if (grid[p.y][p.x].equals("·")) grid[p.y][p.x] = "○";
 
         clearConsole();
         System.out.println("\n" + "═".repeat(width * 3 + 10));
         System.out.println("         КАРТА БИТВИ");
         System.out.println("═".repeat(width * 3 + 10));
 
-        System.out.print("    ");
-        for (int x = 0; x < width; x++) System.out.printf("%2d ", x);
-        System.out.println();
-
+        System.out.print("    "); for (int x = 0; x < width; x++) System.out.printf("%2d ", x); System.out.println();
         System.out.print("   ┌"); for (int x = 0; x < width; x++) System.out.print("───"); System.out.println("┐");
-        for (int y = 0; y < height; y++) {
-            System.out.printf("%2d │", y);
-            for (int x = 0; x < width; x++) System.out.printf(" %s ", grid[y][x]);
-            System.out.println("│");
-        }
+        for (int y = 0; y < height; y++) { System.out.printf("%2d │", y); for (int x = 0; x < width; x++) System.out.printf(" %s ", grid[y][x]); System.out.println("│"); }
         System.out.print("   └"); for (int x = 0; x < width; x++) System.out.print("───"); System.out.println("┘");
 
         System.out.println("\n" + "─".repeat(50));
@@ -575,7 +615,7 @@ public class BattleController {
         System.out.println("   S¹ - Шокер (A)     s² - Шокер (B)");
         System.out.println("   T¹ - Стаббер (A)   t² - Стаббер (B)");
         System.out.println("   W¹ - Воркер (A)    w² - Воркер (B)");
-        System.out.println("   ○ - Досяжна клітинка (рух)  █ - Перешкода  · - Вільно");
+        System.out.println("   ○ - Досяжна клітинка  █ - Перешкода  · - Вільно");
         System.out.println("─".repeat(50));
     }
 
@@ -590,22 +630,14 @@ public class BattleController {
         try {
             if (System.getProperty("os.name").contains("Windows")) {
                 new ProcessBuilder("cmd", "/c", "cls").inheritIO().start().waitFor();
-            } else {
-                System.out.print("\033[H\033[2J");
-                System.out.flush();
-            }
-        } catch (final Exception e) {
-            for (int i = 0; i < 50; i++) System.out.println();
-        }
+            } else { System.out.print("\033[H\033[2J"); System.out.flush(); }
+        } catch (final Exception e) { for (int i = 0; i < 50; i++) System.out.println(); }
     }
 
     private void refresh() {
-        clearConsole();
-        render();
+        clearConsole(); render();
         System.out.println("Ходить команда: " + activeTeam + "   |   Раунд: " + roundNumber);
     }
-
-    /* ===================== ГЕТЕРИ ===================== */
 
     public BattleField getMap() { return map; }
     public int getRoundNumber() { return roundNumber; }
