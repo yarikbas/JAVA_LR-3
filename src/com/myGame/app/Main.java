@@ -59,7 +59,7 @@ public class Main {
      * @param args аргументи командного рядка (не використовуються)
      */
     public static void main(String[] args) {
-        System.out.println("🎮 === DROID BATTLE SIMULATOR === 🎮");
+        System.out.println(" === DROID BATTLE SIMULATOR === ");
         System.out.println("        Автор: Басараб Ярослав");
         System.out.println("        Версія: 999 (було багато невдалих спроб)");
         System.out.println("=".repeat(40));
@@ -67,11 +67,11 @@ public class Main {
         try (Scanner scanner = new Scanner(System.in)) {
             runGame(scanner);
         } catch (Exception e) {
-            System.err.println("❌ Сталася неочікувана помилка: " + e.getMessage());
+            System.err.println("Сталася неочікувана помилка: " + e.getMessage());
             e.printStackTrace();
         }
 
-        System.out.println("\n👋 Дякуємо за гру! До зустрічі!");
+        System.out.println("\nДякуємо за гру! До зустрічі!");
     }
 
     /**
@@ -90,7 +90,7 @@ public class Main {
         // Фаза драфту
         conductDraftPhase(scanner, gameController);
 
-        // Розстановка юнітів
+        // Розставлювання юнітів
         gameController.autoDeploy();
 
         // Початок гри
@@ -105,10 +105,10 @@ public class Main {
      * @return ініціалізована карта {@link BattleField}
      */
     private static BattleField createBattleField() {
-        System.out.println("\n🗺️  Створення ігрової карти...");
+        System.out.println("\n...Створення ігрової карти...");
         BattleField map = new BattleField(MAP_WIDTH, MAP_HEIGHT);
         map.scatterObstacles(OBSTACLE_COUNT, MAP_SEED);
-        System.out.printf("✅ Карта створена: %dx%d з %d перешкодами%n",
+        System.out.printf("Карта створена: %dx%d з %d перешкодами%n",
                 MAP_WIDTH, MAP_HEIGHT, OBSTACLE_COUNT);
         return map;
     }
@@ -163,16 +163,16 @@ public class Main {
             BattleController.DraftResult teamA,
             BattleController.DraftResult teamB
     ) {
-        System.out.println("\n" + "⭐".repeat(60));
+        System.out.println("\n" + "+".repeat(60));
         System.out.println("               ПІДСУМКИ ДРАФТУ");
-        System.out.println("⭐".repeat(60));
+        System.out.println("+".repeat(60));
 
         System.out.printf("🔵 Команда A: %d юнітів, цінність %d/100%n",
                 teamA.picked.size(), teamA.totalCost);
         System.out.printf("🔴 Команда B: %d юнітів, цінність %d/100%n",
                 teamB.picked.size(), teamB.totalCost);
 
-        System.out.println("\n📊 Баланс команд:");
+        System.out.println("\n Баланс команд:");
         int balanceScore = Math.abs(teamA.totalCost - teamB.totalCost);
         if (balanceScore <= 10) {
             System.out.println("✅ Команди добре збалансовані!");
@@ -198,14 +198,14 @@ public class Main {
      * @param controller контролер бою з налаштованими командами та мапою
      */
     private static void startBattle(Scanner scanner, BattleController controller) {
-        System.out.println("\n" + "⚔️".repeat(60));
+        System.out.println("\n" + "X".repeat(60));
         System.out.println("               ПОЧИНАЄТЬСЯ БИТВА!");
-        System.out.println("⚔️".repeat(60));
+        System.out.println("X".repeat(60));
 
         // Початкове відображення карти
         controller.render();
 
-        System.out.println("\n🎯 Гра починається! Команда A ходить першою.");
+        System.out.println("\n Гра починається! Команда A ходить першою.");
         System.out.println("Натисніть Enter для початку гри...");
         scanner.nextLine();
 
@@ -221,9 +221,9 @@ public class Main {
      * @param winner команда-переможець, або {@code null} у випадку нічиєї
      */
     private static void displayFinalResults(Team winner) {
-        System.out.println("\n" + "🏆".repeat(60));
+        System.out.println("\n" + "*".repeat(60));
         System.out.println("               РЕЗУЛЬТАТИ ГРИ");
-        System.out.println("🏆".repeat(60));
+        System.out.println("*".repeat(60));
 
         if (winner == null) {
             System.out.println("🤝 НІЧИЯ! Обидві команди билися однаково добре!");
