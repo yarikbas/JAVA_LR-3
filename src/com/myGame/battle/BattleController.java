@@ -27,9 +27,12 @@ import java.util.function.Supplier;
  */
 public class BattleController {
 
-    /**
-     * Команда гравців/ботів.
-     */
+    /** Спеціальний виняток для глобального виходу з гри по вводу "-1". */
+    public static class GameExit extends RuntimeException {
+        public GameExit() { super("Exit by user (-1)"); }
+    }
+
+    /** Команда гравців/ботів. */
     public enum Team { A, B }
 
     private final BattleField map;
@@ -97,7 +100,7 @@ public class BattleController {
             for (String key : CATALOG.keySet()) System.out.println("  " + idx++ + ") " + key);
             System.out.println("  0) Завершити вибір");
             System.out.print("Твій вибір: ");
-            int choice = parseIntSafe(in.nextLine(), -1);
+            int choice = parseIntSafe(readLineOrExit(in), -1);
             if (choice == 0) break;
             if (choice < 1 || choice > CATALOG.size()) continue;
             var keys = new ArrayList<>(CATALOG.keySet());
@@ -208,17 +211,23 @@ public class BattleController {
      * @return команда-переможець або {@code null} у випадку нічиєї
      */
     public Team runMatch(Scanner in) {
-        while (!isBattleOver()) {
-            activeTeam = Team.A;
-            if (playTurn(in, Team.A)) break;
-            if (isBattleOver()) break;
-            activeTeam = Team.B;
-            if (playTurn(in, Team.B)) break;
-            roundNumber++;
+        try {
+            while (!isBattleOver()) {
+                activeTeam = Team.A;
+                if (playTurn(in, Team.A)) break;
+                if (isBattleOver()) break;
+                activeTeam = Team.B;
+                if (playTurn(in, Team.B)) break;
+                roundNumber++;
+            }
+            refresh();
+            System.out.println("\n===== Гру завершено! Переможець: " + (winner()==null?"НІЧИЯ":winner()) + " =====");
+            return winner();
+        } catch (GameExit ex) {
+            refresh();
+            System.out.println("\n===== Гру завершено користувачем (-1) =====");
+            return winner(); // може бути null
         }
-        refresh();
-        System.out.println("\n===== Гру завершено! Переможець: " + (winner()==null?"НІЧИЯ":winner()) + " =====");
-        return winner();
     }
 
     /**
@@ -413,7 +422,7 @@ public class BattleController {
                 System.out.println("  " + (i+1) + ") " + (ao.enabled? ao.label : ao.label + " (❌)"));
             }
             System.out.print("Вибір дії: ");
-            int choice = parseIntSafe(in.nextLine(), -1);
+            int choice = parseIntSafe(readLineOrExit(in), -1);
             if (choice < 1 || choice > options.size()) { System.out.println("Нема такої дії."); continue; }
             ActionOption chosen = options.get(choice-1);
             if (!chosen.enabled) { System.out.println("Недоступно зараз."); continue; }
@@ -465,7 +474,7 @@ public class BattleController {
             if (i >= 60) { System.out.println("  ... (усього " + list.size() + ")"); break; }
         }
         System.out.print("> ");
-        String line = in.nextLine().trim();
+        String line = readLineOrExit(in);
         if (line.equals("0")) return 0;
 
         Pos target = null;
@@ -599,7 +608,7 @@ public class BattleController {
             System.out.printf("  %d) (%d,%d)\n", i+1, p.x, p.y);
         }
         System.out.print("> ");
-        int ch = parseIntSafe(in.nextLine(), -1);
+        int ch = parseIntSafe(readLineOrExit(in), -1);
         if (ch == 0) return null;
         if (ch < 1 || ch > candidates.size()) {
             System.out.println("Хибний вибір.");
@@ -648,7 +657,7 @@ public class BattleController {
         System.out.println("\nОберіть юніта (0 — завершити хід):");
         for (int i = 0; i < roster.size(); i++) System.out.println("  " + (i+1) + ") " + shortUnit(roster.get(i)) + status.badges(roster.get(i)));
         System.out.print("Ваш вибір: ");
-        int ch = parseIntSafe(in.nextLine(), -1);
+        int ch = parseIntSafe(readLineOrExit(in), -1);
         if (ch == 0) return null;
         if (ch < 1 || ch > roster.size()) return null;
         return roster.get(ch - 1);
@@ -674,15 +683,15 @@ public class BattleController {
             System.out.println("  " + (i+1) + ") " + shortUnit(t) + status.badges(t) + "  ["+inRange+", "+los+"]");
         }
         System.out.print("Вибір: ");
-        int ch = parseIntSafe(in.nextLine(), -1);
+        int ch = parseIntSafe(readLineOrExit(in), -1);
         if (ch < 1 || ch > targets.size()) return null;
         return targets.get(ch - 1);
     }
 
-    /** Безпечний парсер цілих із дефолтом. */
+    /** Безпечний парсер координат "x y" (або null у разі помилки). */
     private int[] askCoord(Scanner in, String prompt) {
         System.out.print(prompt);
-        String[] p = in.nextLine().trim().split("\\s+");
+        String[] p = readLineOrExit(in).split("\\s+");
         if (p.length != 2) return null;
         try { return new int[]{ Integer.parseInt(p[0]), Integer.parseInt(p[1]) }; }
         catch (Exception e) { return null; }
@@ -690,6 +699,13 @@ public class BattleController {
 
     /** Безпечний парсер цілих із дефолтом. */
     private int parseIntSafe(String s, int def) { try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; } }
+
+    /** Читання введення. Якщо користувач ввів -1 — завершуємо гру. */
+    private String readLineOrExit(Scanner in) {
+        String s = in.nextLine().trim();
+        if (s.equals("-1")) throw new GameExit();
+        return s;
+    }
 
     /** Пауза «натисніть Enter…». */
     private void pause(Scanner in){ System.out.print("(Enter)..."); in.nextLine(); }
@@ -753,7 +769,7 @@ public class BattleController {
         for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) grid[y][x] = "·";
         for (int y = 0; y < map.getHeight(); y++) for (int x = 0; x < map.getWidth(); x++) if (map.isObstacle(x, y)) grid[y][x] = "█";
         for (Droid droid : units) { if (!droid.isAlive()) continue; int x = droid.getX(), y = droid.getY(); if (x>=0 && x<map.getWidth() && y>=0 && y<map.getHeight()) grid[y][x] = getUnitSymbol(droid); }
-        if (overlay != null) for (Pos p : overlay) if (p.x>=0 && p.x<map.getWidth() && p.y>=0 && p.y<map.getHeight()) if (grid[p.y][p.x].equals("·")) grid[p.y][p.x] = "○";
+        if (overlay != null) for (Pos p : overlay) if (p.x>=0 && p.x<map.getWidth() && p.y>=0 && p.y<map.getHeight()) if (grid[p.y][p.x].equals("·")) grid[p.y][x(p)] = "○"; // safe overlay only on empty
 
         clearConsole();
         System.out.println("\n" + "═".repeat(width * 3 + 10));
@@ -783,6 +799,9 @@ public class BattleController {
         System.out.println("   ○ - Досяжна клітинка  █ - Перешкода  · - Вільно");
         System.out.println("─".repeat(50));
     }
+
+    // helper to avoid shadowing in overlay print
+    private int x(Pos p){ return p.x; }
 
     /** Символ юніта з маркером команди. */
     private String getUnitSymbol(Droid droid) {
