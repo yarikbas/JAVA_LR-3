@@ -1,0 +1,1 @@
+packageSearchIndex = [{"l":"All Packages","u":"allpackages-index.html"},{"l":"com.myGame.app"},{"l":"com.myGame.battle"},{"l":"com.myGame.droids.map"},{"l":"com.myGame.droids.sim"}];updateSearchResults();
