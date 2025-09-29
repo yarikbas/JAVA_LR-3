@@ -99,7 +99,6 @@ public class BattleController {
             System.out.print("Твій вибір: ");
             int choice = parseIntSafe(in.nextLine(), -1);
             if (choice == 0) break;
-            if(MAX_VALUE_PER_TEAM >= 90) break;
             if (choice < 1 || choice > CATALOG.size()) continue;
             var keys = new ArrayList<>(CATALOG.keySet());
             var vals = new ArrayList<>(CATALOG.values());
